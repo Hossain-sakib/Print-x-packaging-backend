@@ -1,0 +1,158 @@
+const need = (ok, message) => { if (!ok) throw Error(message); };
+const count = (n, min = 0) => Number.isSafeInteger(n) && n >= min && n <= 1e9;
+const pick = (data, collection, id) => {
+  const entry = data[collection].find(item => item.id === id);
+  need(entry, "Choose an existing record.");
+  return entry;
+};
+const active = (item, now) => item.enabled && (!item.start || Date.parse(item.start + "T00:00:00+06:00") <= now) &&
+  (!item.end || Date.parse(item.end + "T23:59:59.999+06:00") >= now);
+export const permissions = {
+  contact:"marketing", pricing:"catalog", products:"catalog", order:"orders", fulfillment:"orders", payment:"finance",
+  stock:"inventory", adjustment:"inventory", supplier:"inventory", purchase:"inventory", receipt:"inventory",
+  buyer:"wholesale", review:"wholesale", priceList:"wholesale", quote:"wholesale", quoteStatus:"wholesale", convert:"wholesale",
+  banner:"marketing", discount:"marketing", shipping:"finance", method:"finance", cod:"finance"
+};
+export function allowed(role, area) {
+  return role === "admin" || role === area || (role === "orders" && area === "wholesale");
+}
+export function published(data, now) {
+  return data.banners.filter(b => active(b, now) && (!b.code || data.discounts.some(d =>
+    d.code === b.code && active(d, now) && (!d.limit || data.orders.filter(o => o.code === d.code).length < d.limit)
+  )));
+}
+
+export function change(data, action, x, id, date) {
+  const save = (table, values) => {
+    if (x.id) {
+      const entry = pick(data, table, x.id);
+      Object.assign(entry, values);
+      return entry.id;
+    }
+    data[table].push({ ...values, id, date });
+    return id;
+  };
+  const str = (name, optional = false) => {
+    const value = typeof x[name] === "string" ? x[name].trim() : "";
+    need((optional || value.length) && value.length <= 1500, "Check " + name + ".");
+    return value;
+  };
+  const n = (name, min = 0) => {
+    need(count(x[name], min), "Check " + name + ".");
+    return x[name];
+  };
+  const choice = (name, values) => {
+    need(values.includes(x[name]), "Choose a valid " + name + ".");
+    return x[name];
+  };
+  const dates = () => {
+    const start = str("start", true), end = str("end", true);
+    need([start,end].every(d => !d || /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d))) &&
+      (!start || !end || start <= end), "Check active dates.");
+    return { start, end, enabled: x.enabled === true };
+  };
+  function makeOrder(base) {
+    const shipping = x.shipping ? pick(data, "shipping", x.shipping) : null;
+    const method = x.method && x.method !== "cod" ? pick(data, "methods", x.method) : null;
+    need(!shipping || shipping.enabled, "Shipping method is disabled.");
+    need(!method || method.enabled, "Payment method is disabled.");
+    need(x.method !== "cod" || data.cod, "Cash on delivery is disabled.");
+    const delivery = shipping && !shipping.free ? shipping.charge : 0;
+    const code = str("code", true).toUpperCase();
+    let discount = 0;
+    if (code) {
+      const entry = data.discounts.find(d => d.code === code && active(d, Date.parse(date)));
+      need(entry, "This discount is inactive.");
+      need(!entry.limit || data.orders.filter(row => row.code === code).length < entry.limit, "Discount limit reached.");
+      discount = entry.kind === "shipping" ? delivery : entry.kind === "percent" ? Math.round(base.subtotal * entry.value / 100) : Math.min(base.subtotal,entry.value);
+    }
+    data.orders.push({ ...base, id, date, delivery, discount, code,
+      shipping: shipping?.name || "", method: method?.name || (x.method === "cod" ? "Cash on delivery" : ""),
+      fulfillment: "Pending", payment: "Unpaid", tracking: "" });
+    return id;
+  }
+  function move(stock, onHand, reserved, reason) {
+    need(Number.isSafeInteger(onHand) && Number.isSafeInteger(reserved) && (onHand || reserved) &&
+      count(stock.onHand + onHand) && count(stock.reserved + reserved) &&
+      stock.onHand + onHand >= stock.reserved + reserved, "Stock change would leave invalid quantities.");
+    stock.onHand += onHand; stock.reserved += reserved;
+    data.movements.push({ id, date, sku: stock.sku, location: stock.location, onHand, reserved, reason });
+  }
+  switch (action) {
+    case "products": return save("products", { name:str("name"), description:str("description"), studio:x.studio === true });
+    case "contact": data.contact = { whatsapp:str("whatsapp",true), phone:str("phone",true), facebook:str("facebook",true), email:str("email",true), message:str("message",true) }; return "contact";
+    case "order": return makeOrder({ customer:str("customer"), email:str("email"), product:str("product"), quantity:n("quantity",1), subtotal:n("subtotal") });
+    case "fulfillment": {
+      const order = pick(data,"orders",x.id);
+      const status = choice("status",["Pending","Packed","Shipped","Delivered","Cancelled","Returned"]);
+      need(!["Cancelled","Returned"].includes(order.fulfillment) || status === order.fulfillment, "This fulfillment record is closed.");
+      need(status !== "Returned" || ["Delivered","Returned"].includes(order.fulfillment), "Only delivered orders can be returned.");
+      need(status !== "Cancelled" || !["Shipped","Delivered"].includes(order.fulfillment), "This order has already shipped.");
+      Object.assign(order,{ fulfillment:status,tracking:str("tracking",true) }); return order.id;
+    }
+    case "payment": {
+      const order = pick(data,"orders",x.id), status = choice("status",["Paid","Refunded"]);
+      need(status === order.payment || (status === "Paid" ? order.payment === "Unpaid" : order.payment === "Paid"), "Invalid payment transition.");
+      if (status !== order.payment) {
+        order.payment = status;
+        order[status === "Paid" ? "paidAt" : "refundedAt"] = date;
+        order.paymentReference = str("reference",true);
+      }
+      return order.id;
+    }
+    case "stock": {
+      const sku = str("sku"), location = str("location");
+      const found = data.stock.find(row => row.sku.toLowerCase() === sku.toLowerCase() && row.location.toLowerCase() === location.toLowerCase());
+      if (found) { found.threshold = n("threshold"); return found.id; }
+      return save("stock",{ sku,location,threshold:n("threshold"),onHand:0,reserved:0 });
+    }
+    case "adjustment": { const stock = pick(data,"stock",x.id); move(stock,x.onHand,x.reserved,str("reason")); return stock.id; }
+    case "supplier": return save("suppliers",{ name:str("name"),email:str("email",true),phone:str("phone",true) });
+    case "purchase": {
+      const supplier = pick(data,"suppliers",x.supplier), stock = pick(data,"stock",x.stock), reference = str("reference");
+      need(!data.purchases.some(p => p.supplier === supplier.id && p.reference.toLowerCase() === reference.toLowerCase()), "Duplicate purchase reference.");
+      data.purchases.push({ id,date,supplier:supplier.id,name:supplier.name, stock:stock.id, sku:stock.sku, reference, quantity:n("quantity",1), received:0, receipts:[] });
+      return id;
+    }
+    case "receipt": {
+      const order = pick(data,"purchases",x.id), reference = str("reference"), quantity = n("quantity",1);
+      need(!order.receipts.some(r => r.reference.toLowerCase() === reference.toLowerCase()), "Receipt already recorded.");
+      need(order.received + quantity <= order.quantity, "Receipt exceeds outstanding stock.");
+      move(pick(data,"stock",order.stock),quantity,0,"PO " + order.reference + " / " + reference);
+      order.received += quantity; order.receipts.push({ reference,quantity,date }); return order.id;
+    }
+    case "buyer": return save("buyers",{ name:str("name"), email:str("email"), status:"Pending" });
+    case "review": { const buyer = pick(data,"buyers",x.id); buyer.status = choice("status",["Pending","Approved","Declined"]); return buyer.id; }
+    case "priceList": return save("priceList",{ name:str("name"), sku:str("sku"), minimum:n("minimum",1), price:n("price") });
+    case "quote": {
+      const buyer = pick(data,"buyers",x.buyer), row = pick(data,"priceList",x.item), quantity = n("quantity",1);
+      need(buyer.status === "Approved" && quantity >= row.minimum, "Choose an approved buyer and meet the minimum quantity.");
+      need(count(quantity * row.price), "Quote amount exceeds the supported limit.");
+      return save("quotes",{ buyer:buyer.id,customer:buyer.name,email:buyer.email,product:row.name,quantity,subtotal:quantity*row.price,status:"Draft" });
+    }
+    case "quoteStatus": { const q = pick(data,"quotes",x.id); need(!q.order,"Quote already converted."); q.status = choice("status",["Draft","Sent","Accepted","Declined"]); return q.id; }
+    case "convert": {
+      const q = pick(data,"quotes",x.id);
+      if (q.order) return q.order;
+      need(q.status === "Accepted", "Only accepted quotes can become orders.");
+      q.order = makeOrder({ customer:q.customer,email:q.email,product:q.product,quantity:q.quantity,subtotal:q.subtotal });
+      return q.order;
+    }
+    case "banner": {
+      const code = str("code",true).toUpperCase();
+      need(!code || data.discounts.some(d => d.code === code), "Choose an existing discount.");
+      return save("banners",{ title:str("title"), message:str("message"), code, ...dates() });
+    }
+    case "discount": {
+      const code = str("code").toUpperCase(), kind = choice("kind",["fixed","percent","shipping"]), value = n("value");
+      need(/^[A-Z0-9-]{1,30}$/.test(code) && (kind !== "percent" || value <= 100), "Check the discount code and value.");
+      need(!data.discounts.some(d => d.code === code && d.id !== x.id), "Discount code already exists.");
+      need(!x.id || pick(data,"discounts",x.id).code === code, "Create a new code to preserve redemption history.");
+      return save("discounts",{ code,kind,value,limit:n("limit"),...dates() });
+    }
+    case "shipping": return save("shipping",{ name:str("name"),charge:n("charge"),free:x.free === true,enabled:x.enabled === true });
+    case "method": return save("methods",{ name:str("name"),receiving:str("receiving"),instructions:str("instructions",true),enabled:x.enabled === true });
+    case "cod": data.cod = x.enabled === true; return "cod";
+    default: throw Error("This operation is unavailable.");
+  }
+}

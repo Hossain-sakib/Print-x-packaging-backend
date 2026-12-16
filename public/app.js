@@ -1,0 +1,344 @@
+import { workflows, columns } from "./definitions.js";
+
+const main=document.querySelector("#main");
+const esc=value=>String(value??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
+const bdt=value=>new Intl.NumberFormat("en-BD",{style:"currency",currency:"BDT"}).format(value);
+const total=row=>row.subtotal+row.delivery-row.discount;
+const header=(staff=false)=>`<header class="header"><a class="brand" href="/"><img src="/brand-logo.webp" width="480" height="218" alt="Print X Packaging"></a><nav>${staff?'<button class="secondary" id="logout">Sign out</button>':'<a href="/shop">Catalog</a><a href="/studio">Design studio</a><a href="/admin">Staff</a>'}</nav></header>`;
+async function api(url,data,key){
+  const response=await fetch(url,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json",...(key?{"Idempotency-Key":key}:{})},body:JSON.stringify(data)});
+  const value=await response.json();
+  if(!response.ok)throw Error(value.error||"Unable to complete your request.");
+  return value;
+}
+function message(el,text,error=false){el.textContent=text;el.classList.toggle("error",error);}
+function popup(title,content,extra=""){
+  const d=document.createElement("dialog"); d.className=extra;
+  d.innerHTML=`<button class="secondary close" type="button" aria-label="Close">×</button><h2>${esc(title)}</h2>${content}`;
+  document.body.append(d);
+  d.querySelector(".close").onclick=()=>d.close();
+  d.addEventListener("close",()=>d.remove());
+  d.addEventListener("click",e=>{ if(e.target===d)d.close(); });
+  d.showModal(); return d;
+}
+function contact(product,c){
+  const text=[c.message,product.name,product.details].filter(Boolean).join("\n");
+  const phone=value=>/^\+[1-9]\d{6,14}$/.test(value);
+  const options=[
+    ["WhatsApp",phone(c.whatsapp)?`https://wa.me/${c.whatsapp.slice(1)}?text=${encodeURIComponent(text)}`:""],
+    ["Direct call",phone(c.phone)?"tel:"+c.phone:""],
+    ["Facebook",/^https:\/\/(www\.)?facebook\.com\//i.test(c.facebook)?c.facebook:""],
+    ["Email",/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email)?`mailto:${c.email}?subject=${encodeURIComponent(product.name)}&body=${encodeURIComponent(text)}`:""]
+  ].filter(([,url])=>url);
+  popup("Contact us",`<p>${esc(product.name)}</p>${options.length?`<div class="contact-grid">${options.map(([label,url])=>`<a class="button secondary" href="${esc(url)}"${url.startsWith("https:")?' target="_blank" rel="noopener noreferrer"':""}>${label}</a>`).join("")}</div>`:'<p>Contact options have not been configured yet.</p>'}`);
+}
+async function catalog(){
+  const data=await api("/api/catalog");
+  main.innerHTML=header()+`${data.banners.map(b=>`<aside class="announcement">${esc(b.title)} · ${esc(b.message)} ${esc(b.code)}</aside>`).join("")}
+  ${location.pathname==="/"?`<section class="shell hero"><div class="hero-copy"><h1>Packaging worth opening.</h1><p>Explore custom boxes and paper bags, then get in touch or design your own.</p><a class="button" href="/shop">Explore products ↗</a></div><img src="/hero.webp" alt="Custom gift box, mailer and shopping bag"></section>`:""}
+  <section class="shell"><h1>${location.pathname==="/"?"Explore packaging":"Packaging catalog"}</h1><div class="cards">
+  ${data.products.map((p,i)=>`<article class="card"><div class="product-art" aria-hidden="true"><span>${["▰","▱","◈"][i%3]}</span></div><h2>${esc(p.name)}</h2><p>${esc(p.description)}</p><div class="actions"><button class="secondary" data-product="${i}">Contact directly</button>${p.studio?'<a class="button" href="/studio">Customize</a>':""}</div></article>`).join("")}
+  </div></section>`;
+  main.querySelectorAll("[data-product]").forEach(button=>button.onclick=()=>contact(data.products[button.dataset.product],data.contact));
+}
+async function studio(){
+  const {options,contact:channels}=await api("/api/catalog");
+  const select=(name,label,items)=>`<label>${label}<select name="${name}">${items.map((item,i)=>`<option value="${i}">${esc(item)}</option>`).join("")}</select></label>`;
+  main.innerHTML=header()+`<section class="shell"><h1>Shopping Bag Studio</h1><div class="studio">
+  <div class="panel"><div class="preview" aria-label="Shopping bag preview"><div class="bag"><div class="face front"><span class="handle"></span><img class="art" alt="" hidden></div><div class="face back"><span class="handle"></span><img class="art" alt="" hidden></div><div class="face side"></div><div class="face side left"></div></div></div>
+  <div class="actions"><button type="button" class="secondary" data-view="-23">Isometric</button><button type="button" class="secondary" data-view="0">Front</button><button type="button" class="secondary" data-view="180">Back</button></div>
+  <div class="quote" id="quote" role="status">Calculating estimate…</div><button class="secondary" id="studio-contact" disabled>Contact about this design</button></div>
+  <section class="panel"><h2>Size, materials and artwork</h2><form id="studio">
+  <div class="fields">
+  ${[["h","Height (in)",10],["w","Width (in)",8],["f","Fold (in)",3],["quantity","Bag quantity",1000],["colors","Print colors",2]].map(([key,label,value])=>`<label>${label}<input type="number" name="${key}" min="${key==="colors"?0:".1"}" step="${["quantity","colors"].includes(key)?1:".1"}" value="${value}"></label>`).join("")}
+  ${select("paper","Paper",options.papers.map(x=>x.name))}${select("handle","Handle",options.handles)}
+  <label>Lamination<select name="lamination"><option value="none">None</option><option value="glossy">Glossy</option><option value="matte">Matte</option></select></label>
+  <label>Preview color<input type="color" name="color" value="#d9aa80"></label>
+  <label>Rotation<input type="range" name="rotation" min="-180" max="180" value="-23"></label>
+  <label>Artwork size<input name="art" type="range" min="15" max="95" value="60"></label>
+  <label>Artwork side<select name="side"><option value="front">Front</option><option value="back">Back</option><option value="both">Both</option></select></label>
+  <label>Upload artwork<input type="file" name="artwork" accept="image/jpeg,image/png,image/webp"></label>
+  ${[["foil","Foil print"],["uv","Spot UV"],["autolock","Autolock"],...options.extras.flatMap((row,i)=>row.active?[[`extra:${i}`,row.name]]:[])].map(([name,label])=>`<label><input type="checkbox" name="${esc(name)}">${esc(label)}</label>`).join("")}
+  </div><p class="hint">Artwork stays in this browser preview.</p><p class="status" id="art-status" role="status"></p></form></section></div></section>`;
+  const form=document.querySelector("#studio"), bag=document.querySelector(".bag"), quote=document.querySelector("#quote");
+  let timer, sequence=0, imageUrl, details;
+  const enquiry=document.querySelector("#studio-contact");
+  enquiry.onclick=()=>contact({name:"Shopping Bag",details},channels);
+  function update(){
+    const f=new FormData(form), value=Object.fromEntries(f);
+    const price=Object.fromEntries(["h","w","f","quantity","colors","paper","handle"].map(key=>[key,Number(value[key])]));
+    const scale=190/Math.max(1,price.h,price.w);
+    for(const [variable,target] of [["h","h"],["w","w"],["f","f"]])bag.style.setProperty("--"+variable,Math.max(12,Math.min(260,price[target]*scale))+"px");
+    bag.style.setProperty("--ry",value.rotation+"deg");bag.style.setProperty("--paper",value.color);bag.style.setProperty("--art",value.art);
+    document.querySelectorAll(".art").forEach(img=>img.hidden=!imageUrl || (value.side!=="both"&&!img.parentElement.classList.contains(value.side)));
+    form.elements.lamination.disabled=!options.papers[price.paper]?.lamination;
+    if(form.elements.lamination.disabled)form.elements.lamination.value="none";
+    Object.assign(price,{lamination:form.elements.lamination.value,foil:f.has("foil"),uv:f.has("uv"),autolock:f.has("autolock"),extras:[...f.keys()].filter(k=>k.startsWith("extra:")).map(k=>Number(k.slice(6)))});
+    clearTimeout(timer);
+    const request=++sequence;
+    enquiry.disabled=true;
+    timer=setTimeout(async()=>{
+      try{
+        const result=await api("/api/estimate",price);
+        if(request!==sequence)return;
+        details=[
+          `${price.h} × ${price.w} × ${price.f} in (height × width × fold)`,
+          `${price.quantity} bags, ${price.colors} print colors`,
+          options.papers[price.paper].name,options.handles[price.handle],`Lamination: ${price.lamination}`,
+          ...[[price.foil,"Foil"],[price.uv,"Spot UV"],[price.autolock,"Autolock"]].flatMap(([selected,name])=>selected?[name]:[]),
+          ...price.extras.map(index=>options.extras[index].name),
+          `Estimated total: ${bdt(result.total)}`
+        ].join("\n");
+        enquiry.disabled=false;
+        quote.innerHTML=`<strong>${bdt(result.total)}</strong><div>${bdt(result.perBag)} per bag · ${esc(result.machine)}</div><div>${result.sheet.map(n=>n.toFixed(2)).join(" × ")} in · ${result.sheets} sheets · ${result.plates} plates</div>`;
+      }catch(error){if(request===sequence)quote.textContent=error.message;}
+    },220);
+  }
+  form.addEventListener("input",update);
+  form.addEventListener("submit",event=>event.preventDefault());
+  form.elements.artwork.addEventListener("change",async()=>{
+    const file=form.elements.artwork.files[0], status=document.querySelector("#art-status");
+    if(!file)return;
+    if(!["image/png","image/jpeg","image/webp"].includes(file.type)||file.size>10e6){message(status,"Choose PNG, JPG or WebP up to 10 MB.",true);return;}
+    const next=URL.createObjectURL(file), decoded=new Image();decoded.src=next;
+    try{
+      await decoded.decode();
+      if(decoded.naturalWidth>4096||decoded.naturalHeight>4096)throw Error();
+      if(imageUrl)URL.revokeObjectURL(imageUrl);
+      imageUrl=next;document.querySelectorAll(".art").forEach(img=>img.src=next);message(status,file.name);update();
+    }catch{URL.revokeObjectURL(next);message(status,"Use a readable image up to 4096 × 4096 pixels.",true);}
+  });
+  document.querySelectorAll("[data-view]").forEach(button=>button.onclick=()=>{form.elements.rotation.value=button.dataset.view;update();});
+  update();
+}
+const sections=[["overview","Overview"],["orders","Orders & customers"],["inventory","Inventory & suppliers"],["wholesale","Wholesale"],["promotions","Promotions"],["payments","Payments & shipping"],["reports","Reports & staff access"],["catalog","Catalog & customization"]];
+const sectionRoles={overview:["orders","inventory","finance","marketing"],orders:["orders","finance"],inventory:["inventory"],wholesale:["orders"],promotions:["marketing"],payments:["finance"],reports:["orders","inventory","finance","marketing"],catalog:["marketing","orders"]};
+
+function field(field,data,preset={}){
+  const [key,label,type]=field; const value=preset[key]??"";
+  if(Array.isArray(type))return `<label>${label}<select name="${key}">${type.map(v=>`<option${v===value?" selected":""}>${esc(v)}</option>`).join("")}</select></label>`;
+  if(type?.startsWith("@")){
+    const group=type.slice(1);
+    let entries=data[group]??[];
+    if(group==="methods"&&data.cod)entries=[{id:"cod",name:"Cash on delivery"},...entries];
+    return `<label>${label}<select name="${key}" data-collection="${group}"><option value="">Select</option>${entries.map(row=>`<option value="${esc(row.id)}"${row.id===value?" selected":""}>${esc(row.name||row.reference||row.code||row.customer||[row.sku,row.location].join(" · "))}</option>`).join("")}</select></label>`;
+  }
+  if(type==="checkbox")return `<label><input name="${key}" type="checkbox"${value===true?" checked":""}>${label}</label>`;
+  return `<label>${label}<input name="${key}" type="${type==="money"?"number":type||"text"}" value="${esc(type==="money"&&value!==""?value/100:value)}"${type==="money"?' step=".01"':""}></label>`;
+}
+function table(title,items,cols,{report=false,invoices=false,orders=false}={}){
+  const host=document.createElement("section");host.className="panel";
+  host.innerHTML=`<h2>${esc(title)}</h2><div class="filters"><label>Search<input type="search" placeholder="Search records"></label>${report||orders?'<label>From<input type="date" name="from"></label><label>To<input type="date" name="to"></label>':""}${orders?'<label>Fulfillment<select name="fulfillment"><option value="">All</option><option>Pending</option><option>Packed</option><option>Shipped</option><option>Delivered</option><option>Cancelled</option><option>Returned</option></select></label><label>Payment<select name="payment"><option value="">All</option><option>Unpaid</option><option>Paid</option><option>Refunded</option></select></label>':""}${report?'<button class="secondary" type="button" data-csv>Export CSV</button>':""}</div><div class="table-wrap" tabindex="0"></div>`;
+  const cell=(row,key)=> ({total:()=>bdt(total(row)/100),available:()=>row.onHand-row.reserved,due:()=>row.quantity-row.received,
+    subtotal:()=>bdt(row.subtotal/100),price:()=>bdt(row.price/100),charge:()=>bdt(row.charge/100),
+    verified:()=>row.verified?"Verified":"Saved · verification pending",date:()=>row.date?.slice(0,10)})[key]?.() ??
+    (typeof row[key]==="boolean"?row[key]?"Yes":"No":row[key]??"");
+  let result=[];
+  function draw(){
+    const term=host.querySelector("input[type=search]").value.trim().toLowerCase();
+    const selector=name=>host.querySelector(`[name="${name}"]`)?.value||"";
+    const from=selector("from"),to=selector("to"),fulfillment=selector("fulfillment"),payment=selector("payment");
+    result=items.filter(row=>{const d=(row.date||"").slice(0,10);return(!from||d>=from)&&(!to||d<=to)&&(!fulfillment||row.fulfillment===fulfillment)&&(!payment||row.payment===payment)&&cols.some(([key])=>String(cell(row,key)).toLowerCase().includes(term));});
+    host.querySelector(".table-wrap").innerHTML=result.length?`<table><thead><tr>${cols.map(([,label])=>`<th scope="col">${label}</th>`).join("")}${invoices?"<th>Invoice</th>":""}</tr></thead><tbody>${result.map((row,i)=>`<tr>${cols.map(([key])=>`<td>${esc(cell(row,key))}</td>`).join("")}${invoices?`<td><button class="secondary" data-invoice="${i}">View</button></td>`:""}</tr>`).join("")}</tbody></table>`:"<p>No records match.</p>";
+    host.querySelectorAll("[data-invoice]").forEach(btn=>btn.onclick=()=>{
+      const row=result[btn.dataset.invoice];
+      const dialog=popup("Print X Packaging invoice",`<p>${esc(row.id)}</p><p>${esc(row.customer)} · ${esc(row.email)}</p><p>${esc(row.product)} × ${row.quantity}</p><p>Subtotal ${bdt(row.subtotal/100)} · Shipping ${bdt(row.delivery/100)} · Discount ${bdt(row.discount/100)}</p><p><strong>Total ${bdt(total(row)/100)}</strong></p><button id="print-invoice">Print invoice</button>`,"invoice");
+      dialog.querySelector("#print-invoice").onclick=()=>window.print();
+    });
+  }
+  host.addEventListener("input",draw);draw();
+  host.querySelector("[data-csv]")?.addEventListener("click",()=>{
+    const q=value=>{ const raw=String(value);return '"'+(/^[\s]*[=+@\-]/.test(raw)?"'":"")+raw.replaceAll('"','""')+'"';};
+    const csv=[cols.map(([,label])=>q(label)),...result.map(row=>cols.map(([key])=>q(cell(row,key))))].map(row=>row.join(",")).join("\r\n");
+    const url=URL.createObjectURL(new Blob([csv],{type:"text/csv"})), link=document.createElement("a");
+    link.href=url;link.download=title.toLowerCase().replaceAll(" ","-")+".csv";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  });
+  return host;
+}
+
+async function admin(){
+  let user;
+  try{user=await api("/api/session");}catch{
+    main.innerHTML=header()+`<section class="panel login"><h1>Staff sign in</h1><form id="login"><label>Email<input name="email" type="email" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button>Sign in</button><p class="status" role="status"></p></form></section>`;
+    document.querySelector("#login").onsubmit=async event=>{
+      event.preventDefault();const form=event.currentTarget;
+      try{await api("/api/login",Object.fromEntries(new FormData(form)));await admin();}
+      catch(error){message(form.querySelector(".status"),error.message,true);}
+    };return;
+  }
+  const scope=sections.filter(([key])=>user.role==="admin"||sectionRoles[key].includes(user.role));
+  let active=scope.some(([key])=>key===location.hash.slice(1))?location.hash.slice(1):"overview";
+  let data;
+  try{data=await api("/api/admin");}catch(error){main.innerHTML=header()+`<p class="shell">${esc(error.message)}</p>`;return;}
+  main.innerHTML=header(true)+`<div class="dashboard"><aside class="sidebar"><p>${esc(user.name||user.email)}</p><nav aria-label="Staff dashboard">${scope.map(([key,title])=>`<button type="button" data-section="${key}">${title}</button>`).join("")}</nav></aside>
+  <section class="workspace"><label class="mobile-nav">Dashboard section<select>${scope.map(([key,name])=>`<option value="${key}">${name}</option>`).join("")}</select></label><div id="section"></div></section></div>`;
+  document.querySelector("#logout").onclick=async()=>{await api("/api/logout",{});await admin();};
+  const section=document.querySelector("#section");
+  const mobile=document.querySelector(".mobile-nav select");
+  mobile.onchange=()=>render(mobile.value);
+  document.querySelectorAll("[data-section]").forEach(button=>button.onclick=()=>render(button.dataset.section));
+  function append(title,group,settings={}){
+    section.append(table(title,data[group]??[],columns[group],settings));
+  }
+  function workflow(entry,container){
+    const [action,title,fields,confirm]=entry, element=document.createElement("details");
+    element.innerHTML=`<summary>${title}</summary><form><div class="fields">${fields.map(f=>field(f,data,action==="contact"?data.contact:action==="profile"?user:action==="cod"?{enabled:data.cod}:{})).join("")}</div><button>Save</button>${action==="banner"?'<button type="button" class="secondary" data-preview>Preview</button>':""}<p class="status" role="status"></p></form>`;
+    const form=element.querySelector("form"),status=form.querySelector(".status"),button=form.querySelector("button");
+    const existing=form.querySelector("select[name=id]");
+    existing?.addEventListener("change",()=>{
+      const match=(data[existing.dataset.collection]||[]).find(row=>row.id===existing.value);
+      if(!match)return;
+      for(const [key,,type] of fields){
+        if(key==="id"||!(key in match))continue;
+        if(type==="checkbox")form.elements[key].checked=Boolean(match[key]);
+        else form.elements[key].value=type==="money"?match[key]/100:match[key];
+      }
+    });
+    form.querySelector("[data-preview]")?.addEventListener("click",()=>popup(form.elements.title.value||"Banner preview",`<p>${esc(form.elements.message.value)}</p>`));
+    let retry={payload:"",key:""};
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(confirm&&!window.confirm(title+"?"))return;
+      const values=Object.fromEntries(fields.map(([key,,type])=>{
+        const input=form.elements[key];
+        return [key,type==="checkbox"?input.checked:type==="money"?(action==="discount"&&key==="value"&&form.elements.kind.value==="percent"?Number(input.value):Math.round(Number(input.value)*100)):type==="number"?Number(input.value):input.value];
+      }));
+      const endpoint={profile:"/api/profile",password:"/api/profile",staff:"/api/staff",integrations:"/api/integrations"}[action]||"/api/admin";
+      const payload=endpoint==="/api/admin"?{action,values}:values;
+      const signature=JSON.stringify(payload);
+      if(signature!==retry.payload)retry={payload:signature,key:crypto.randomUUID()};
+      button.disabled=true;message(status,"Saving…");
+      try{
+        await api(endpoint,payload,retry.key);
+        retry={payload:"",key:""};
+        if(action==="password"){await admin();return;}
+        data=await api("/api/admin");render(active);
+        const notice=document.createElement("p");notice.className="status";notice.setAttribute("role","status");notice.textContent="Saved.";section.prepend(notice);
+      }catch(error){message(status,error.message,true);}
+      finally{button.disabled=false;}
+    };
+    container.append(element);
+  }
+  function render(tab){
+    active=tab;mobile.value=tab;history.replaceState(null,"","#"+tab);
+    document.querySelectorAll("[data-section]").forEach(button=>button.setAttribute("aria-current",String(button.dataset.section===tab)));
+    section.innerHTML=`<h1>${esc(sections.find(([key])=>key===tab)[1])}</h1>`;
+    const list={"orders":"orders","inventory":"inventory","wholesale":"wholesale","promotions":"promotions","payments":"payments","reports":"staff","catalog":"catalog"}[tab];
+    if(list){
+      const block=document.createElement("div");block.className="forms";section.append(block);
+      for(const entry of workflows[list]){
+        if(user.role!=="admin"&&(["staff","integrations","products"].includes(entry[0])||
+          (user.role==="finance"&&["order","fulfillment"].includes(entry[0]))||(user.role==="orders"&&entry[0]==="payment")))continue;
+        workflow(entry,block);
+      }
+      if(user.role==="admin"&&tab==="payments")workflow(workflows.staff.find(row=>row[0]==="integrations"),block);
+    }
+    const paid=data.orders.filter(r=>r.payment==="Paid"), low=data.stock.filter(r=>r.onHand-r.reserved<=r.threshold);
+    if(tab==="overview"){
+      const metrics=document.createElement("div");metrics.className="metric-grid";
+      metrics.innerHTML=`<article class="metric">Confirmed sales<strong>${bdt(paid.reduce((sum,row)=>sum+total(row),0)/100)}</strong></article><article class="metric">Orders<strong>${data.orders.length}</strong></article><article class="metric">Low-stock alerts<strong>${low.length}</strong></article>`;section.append(metrics);
+      const trend={};for(const row of paid){const date=row.paidAt.slice(0,10);trend[date]=(trend[date]||0)+total(row);}
+      const bars=Object.entries(trend).sort().slice(-7),peak=Math.max(1,...bars.map(([,amount])=>amount));
+      const chart=document.createElement("div");chart.className="panel";
+      chart.innerHTML=`<h2>Recent sales trend</h2>${bars.length?`<div class="sales-bars">${bars.map(([date,amount])=>`<div><span>${date}</span><i style="width:${amount/peak*100}%" aria-hidden="true"></i><strong>${bdt(amount/100)}</strong></div>`).join("")}</div>`:"<p>Confirmed payments will appear here.</p>"}`;section.append(chart);
+      const shortcuts=document.createElement("div");shortcuts.className="actions quick";scope.filter(([key])=>key!=="overview").slice(0,4).forEach(([key,title])=>{const button=document.createElement("button");button.className="secondary";button.textContent=title;button.onclick=()=>render(key);shortcuts.append(button);});section.append(shortcuts);
+      section.append(table("Recent orders",data.orders.slice(-8).reverse(),columns.orders),table("Low-stock alerts",low,columns.stock));
+    }
+    if(tab==="orders")append("Orders and customer history","orders",{invoices:true,orders:true});
+    if(tab==="inventory"){append("Stock by location","stock");append("Movement history","movements",{report:true});append("Suppliers","suppliers");append("Purchase orders","purchases");}
+    if(tab==="wholesale"){append("Buyer applications","buyers");append("Wholesale price list","priceList");append("Quotes","quotes");}
+    if(tab==="promotions"){append("Published and draft banners","banners");append("Discount codes","discounts");}
+    if(tab==="payments"){append("Shipping methods","shipping");append("Manual payment methods","methods");if(user.role==="admin")append("Gateway and courier status","integrations");}
+    if(tab==="reports"){
+      if(["admin","orders","finance"].includes(user.role)){section.append(table("Sales",paid.map(row=>({...row,date:row.paidAt})),columns.orders,{report:true}),table("Receivables",data.orders.filter(row=>row.payment==="Unpaid"&&!["Cancelled","Returned"].includes(row.fulfillment)),columns.orders,{report:true}));}
+      if(["admin","inventory"].includes(user.role)){append("Inventory","stock",{report:true});append("Inventory movements","movements",{report:true});}
+      if(["admin","orders"].includes(user.role))append("Wholesale","quotes",{report:true});
+      if(user.role==="admin"){append("Staff roles","staff");append("Audit log","audit",{report:true});}
+    }
+    if(tab==="catalog"&&data.rules){
+      append("Products","products");
+      const pricing=document.createElement("section");pricing.className="panel";
+      pricing.innerHTML='<h2>Shopping Bag pricing rules</h2><form><div class="pricing-groups"></div><button>Save pricing rules</button><p class="status" role="status"></p></form>';
+      const groups=pricing.querySelector(".pricing-groups");
+      const draft=structuredClone(data.rules);
+      const labels={sheet:"Sheet formula",machines:"Printing machines",papers:"Paper stocks",handles:"Handles",extras:"Extra charges",rates:"Production rates",policy:"Pricing policies"};
+      const extra={name:"",rate:0,basis:"bag",active:true};
+      const choices={basis:["flat","bag","sheet"],machine:["smallest","first","lowest-cost"]};
+      const labelFor=key=>key.replace(/([a-z])([A-Z])/g,"$1 $2").replace(/^./,letter=>letter.toUpperCase());
+      function editor(row) {
+        const fields=document.createElement("div");
+        fields.className="pricing-fields";
+        for(const [key,value] of Object.entries(row)){
+          const label=document.createElement("label");
+          label.textContent=labelFor(key);
+          const input=document.createElement(choices[key]?"select":"input");
+          if(choices[key]){
+            for(const value of choices[key])input.add(new Option(labelFor(value),value));
+          }else if(typeof value==="boolean"){
+            input.type="checkbox";
+            input.checked=value;
+          }else if(typeof value==="number"){
+            input.type="number";
+            input.min="0";
+            input.step="any";
+            input.required=true;
+          }else input.required=true;
+          input.value=value;
+          input.addEventListener("input",()=>{row[key]=typeof value==="boolean"?input.checked:typeof value==="number"?input.valueAsNumber:input.value;});
+          label.append(input);fields.append(label);
+        }
+        return fields;
+      }
+      function renderPricing(){
+        groups.replaceChildren();
+        for(const [key,value] of Object.entries(draft)){
+          const group=document.createElement("details");
+          const title=document.createElement("summary");
+          title.textContent=labels[key];
+          group.append(title);
+          if(Array.isArray(value)){
+            const add=document.createElement("button");
+            add.type="button";add.className="secondary";add.textContent="Add "+({machines:"machine",papers:"paper",handles:"handle",extras:"charge"}[key]);
+            add.onclick=()=>{
+              value.push({...value[0] ?? extra,name:""});
+              const open=[...groups.children].filter(group=>group.open).map(group=>group.dataset.key);
+              renderPricing();
+              for(const group of groups.children)group.open=open.includes(group.dataset.key);
+            };
+            value.forEach((row,index)=>{
+              const card=document.createElement("div");card.className="pricing-row";
+              card.append(editor(row));
+              const remove=document.createElement("button");
+              remove.type="button";remove.className="secondary";remove.textContent="Remove";
+              remove.disabled=key!=="extras"&&value.length===1;
+              remove.onclick=()=>{
+                if(!confirm("Remove this option from the pricing rules?"))return;
+                value.splice(index,1);
+                const open=[...groups.children].filter(group=>group.open).map(group=>group.dataset.key);
+                renderPricing();
+                for(const group of groups.children)group.open=open.includes(group.dataset.key);
+              };
+              card.append(remove);group.append(card);
+            });
+            group.append(add);
+          }else group.append(editor(value));
+          group.dataset.key=key;groups.append(group);
+        }
+      }
+      renderPricing();
+      pricing.querySelector("form").addEventListener("invalid",event=>{event.target.closest("details").open=true;},true);
+      pricing.querySelector("form").onsubmit=async event=>{
+        event.preventDefault();const status=pricing.querySelector(".status");message(status,"Saving…");
+        try{await api("/api/admin",{action:"pricing",values:draft},crypto.randomUUID());data=await api("/api/admin");message(status,"Pricing rules saved.");}
+        catch(error){message(status,error.message,true);}
+      };section.append(pricing);
+    }
+  }
+  render(active);
+}
+
+try{
+  if(location.pathname==="/admin")await admin();
+  else if(location.pathname==="/studio")await studio();
+  else await catalog();
+}catch(error){main.innerHTML=header()+`<div class="shell panel" role="alert">${esc(error.message)}</div>`;}

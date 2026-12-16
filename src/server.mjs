@@ -1,0 +1,229 @@
+import { createServer } from "node:http";
+import { createCipheriv, createHash, randomBytes, randomUUID, scrypt as derive, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
+import { mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { calc, rules } from "./pricing.mjs";
+import { allowed, change, permissions, published } from "./operations.mjs";
+
+const scrypt = promisify(derive);
+const store = process.env.DATA_DIR || "data";
+mkdirSync(store, { recursive: true, mode: 0o700 });
+const db = new DatabaseSync(store + "/staff.sqlite");
+db.exec(`PRAGMA journal_mode=WAL;
+  CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, password TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, email TEXT NOT NULL, until INTEGER);
+  CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, actor TEXT NOT NULL, hash TEXT NOT NULL, record TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS integrations(kind TEXT PRIMARY KEY, provider TEXT NOT NULL, cipher TEXT NOT NULL, updated TEXT NOT NULL);
+`);
+const read = () => JSON.parse(db.prepare("SELECT body FROM state WHERE id=1").get().body);
+const write = (data) => db.prepare("UPDATE state SET body=? WHERE id=1").run(JSON.stringify(data));
+const fresh = {
+  orders:[],stock:[],movements:[],suppliers:[],purchases:[],buyers:[],priceList:[],quotes:[],
+  banners:[],discounts:[],methods:[],shipping:[],audit:[],cod:false,rules,
+  contact:{ whatsapp:"",phone:"",facebook:"",email:"",message:"Hello, I’m interested in your packaging." },
+  products:[
+    {id:"shopping-bag",name:"Shopping Bag",description:"Custom paper carry bags with your choice of material, finish and handles.",studio:true},
+    {id:"magnetic-box",name:"Magnetic Box",description:"Rigid presentation boxes with a hinged magnetic closure.",studio:false},
+    {id:"mailer-box",name:"Mailer Box",description:"Corrugated boxes for shipping, gifting and retail presentation.",studio:false}
+  ]
+};
+db.prepare("INSERT OR IGNORE INTO state VALUES(1,?)").run(JSON.stringify(fresh));
+const hash = (value) => createHash("sha256").update(value).digest("hex");
+async function passwordHash(password, salt = randomBytes(16).toString("hex")) {
+  return salt + ":" + (await scrypt(password,salt,64)).toString("hex");
+}
+async function verifies(password, saved) {
+  return timingSafeEqual(Buffer.from(saved), Buffer.from(await passwordHash(password,saved.split(":")[0])));
+}
+const staffRoles = ["admin","orders","inventory","finance","marketing"];
+if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD?.length >= 12) {
+  const email = process.env.ADMIN_EMAIL.toLowerCase();
+  if (!db.prepare("SELECT email FROM users WHERE email=?").get(email)) {
+    db.prepare("INSERT INTO users VALUES(?,?,?,?)").run(email,"Print X Admin","admin",await passwordHash(process.env.ADMIN_PASSWORD));
+  }
+}
+const audit = (data, user, action, subject) => data.audit.push({ id:randomUUID(), actor:user.email, action, subject, date:new Date().toISOString() });
+function transaction(callback) {
+  db.exec("BEGIN IMMEDIATE");
+  try { const result = callback(); db.exec("COMMIT"); return result; }
+  catch (error) { db.exec("ROLLBACK"); throw error; }
+}
+function validateRules(value, template = rules) {
+  if (Array.isArray(template)) {
+    if (!Array.isArray(value) || value.length > 60 || (template.length && !value.length)) throw Error("Check pricing options.");
+    for (const row of value) validateRules(row,template[0] ?? { name:"",rate:0,basis:"",active:true });
+    return;
+  }
+  if (typeof template === "object") {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("Check pricing settings.");
+    for (const [field, example] of Object.entries(template)) {
+      validateRules(value[field],example);
+      if (["printBatch","cuttingBatch","labourBatch","pack"].includes(field) && value[field] <= 0) throw Error("Batch size must be greater than zero.");
+      if (field === "basis" && !["flat","bag","sheet"].includes(value[field])) throw Error("Choose a valid fee basis.");
+      if (field === "machine" && !["smallest","first","lowest-cost"].includes(value[field])) throw Error("Choose a valid machine selection.");
+    }
+    return;
+  }
+  if (typeof value !== typeof template || (typeof value === "number" && (!Number.isFinite(value) || value < 0 || value > 1e6)) ||
+    (typeof value === "string" && (!value.trim() || value.length > 100))) throw Error("Check the pricing values.");
+}
+function userFor(req) {
+  const token = req.headers.cookie?.match(/(?:^|; )printx=([a-f0-9]{64})(?:;|$)/)?.[1];
+  if (!token) return;
+  return db.prepare("SELECT u.email,u.name,u.role FROM sessions s JOIN users u USING(email) WHERE s.token=? AND s.until>?").get(hash(token),Date.now());
+}
+const attempts = new Map();
+const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".webp":"image/webp", ".png":"image/png" };
+function send(res, value, status=200) { res.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}); res.end(JSON.stringify(value)); }
+async function body(req) {
+  let text = "";
+  for await (const chunk of req) { text += chunk; if (text.length > 100000) throw Error("Request is too large."); }
+  return JSON.parse(text || "{}");
+}
+const server = createServer(async (req,res) => {
+  res.setHeader("X-Content-Type-Options","nosniff");
+  res.setHeader("Content-Security-Policy","default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  const url = new URL(req.url,"http://localhost");
+  const path = url.pathname;
+  const user = userFor(req);
+  const secure = process.env.SECURE_COOKIES === "true";
+  try {
+    if (!path.startsWith("/api/")) {
+      const name = ["/","/admin","/studio","/shop"].includes(path) ? "/index.html" : path;
+      if (!/^\/[a-zA-Z0-9_.-]+$/.test(name) || !mime[name.slice(name.lastIndexOf("."))]) return send(res,{error:"Not found."},404);
+      try {
+        const content = await readFile(new URL("../public"+name,import.meta.url));
+        res.writeHead(200,{"Content-Type":mime[name.slice(name.lastIndexOf("."))]});res.end(content);
+      } catch { send(res,{error:"Not found."},404); }
+      return;
+    }
+    const method = req.method;
+    if (method !== "GET" && req.headers.origin) {
+      const origin = new URL(req.headers.origin);
+      if (origin.host !== req.headers.host && !process.env.APP_ORIGINS?.split(",").includes(origin.origin)) return send(res,{error:"Origin rejected."},403);
+    }
+    if (path === "/api/health") return send(res,{status:"ok"});
+    if (path === "/api/catalog" && method === "GET") {
+      const data = read();
+      return send(res,{ products:data.products, contact:data.contact, banners:published(data,Date.now()),
+        options:{papers:data.rules.papers.map(({name,lamination})=>({name,lamination})),
+          handles:data.rules.handles.map(({name})=>name),extras:data.rules.extras.map(({name,active})=>({name,active}))} });
+    }
+    if (path === "/api/estimate" && method === "POST") return send(res,calc(await body(req),read().rules));
+    if (path === "/api/login" && method === "POST") {
+      const input = await body(req);
+      const limitKey = req.socket.remoteAddress;
+      const current = attempts.get(limitKey);
+      if (current?.until > Date.now() && current.count >= 12) return send(res,{error:"Too many attempts. Try again in 15 minutes."},429);
+      attempts.set(limitKey,current?.until > Date.now() ? { ...current,count:current.count+1 } : {count:1,until:Date.now()+900000});
+      const row = db.prepare("SELECT * FROM users WHERE email=?").get(String(input.email).toLowerCase());
+      if (!row || typeof input.password !== "string" || input.password.length > 128 || !await verifies(input.password,row.password)) return send(res,{error:"Invalid email or password."},401);
+      const token = randomBytes(32).toString("hex");
+      db.prepare("DELETE FROM sessions WHERE until<?").run(Date.now());
+      db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(hash(token),row.email,Date.now()+86400000);
+      res.setHeader("Set-Cookie","printx="+token+"; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"+(secure ? "; Secure" : ""));
+      return send(res,{email:row.email,name:row.name,role:row.role});
+    }
+    if (!user) return send(res,{error:"Sign in to continue."},401);
+    if (path === "/api/session") return send(res,user);
+    if (path === "/api/logout" && method === "POST") {
+      const token = req.headers.cookie.match(/printx=([a-f0-9]{64})/)[1];
+      db.prepare("DELETE FROM sessions WHERE token=?").run(hash(token));
+      res.setHeader("Set-Cookie","printx=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"+(secure ? "; Secure" : ""));
+      return send(res,{ok:true});
+    }
+    if (path === "/api/admin" && method === "GET") {
+      const d = read(), can = (area) => allowed(user.role,area);
+      const allowOrders = can("orders") || can("finance");
+      return send(res,{
+        orders:allowOrders ? d.orders : [], stock:can("inventory") ? d.stock : [], movements:can("inventory") ? d.movements : [],
+        suppliers:can("inventory") ? d.suppliers : [], purchases:can("inventory") ? d.purchases : [],
+        buyers:can("wholesale") ? d.buyers : [], priceList:can("wholesale") ? d.priceList : [], quotes:can("wholesale") ? d.quotes : [],
+        banners:can("marketing") ? d.banners : [], discounts:can("marketing") ? d.discounts : [],
+        shipping:can("finance") ? d.shipping : d.shipping.filter(r=>r.enabled).map(({id,name})=>({id,name})),
+        methods:can("finance") ? d.methods : d.methods.filter(r=>r.enabled).map(({id,name})=>({id,name})),
+        cod:d.cod, contact:can("marketing") || can("wholesale") ? d.contact : undefined, products:can("catalog") ? d.products : [],
+        rules:can("catalog") ? d.rules : undefined, audit:can("admin") ? d.audit : [],
+        staff:can("admin") ? db.prepare("SELECT email,name,role FROM users").all() : [],
+        integrations:can("admin") ? db.prepare("SELECT kind,provider,updated,0 AS verified FROM integrations").all() : []
+      });
+    }
+    if (path === "/api/admin" && method === "POST") {
+      const input = await body(req), { action, values } = input;
+      if (!Object.hasOwn(permissions,action) || !allowed(user.role,permissions[action])) return send(res,{error:"Access denied."},403);
+      const key = req.headers["idempotency-key"];
+      if (typeof key !== "string" || !/^[a-f0-9-]{36}$/i.test(key)) return send(res,{error:"A request ID is required."},400);
+      const signature = hash(JSON.stringify(input));
+      const result = transaction(() => {
+        const existing = db.prepare("SELECT * FROM actions WHERE id=?").get(key);
+        if (existing) {
+          if (existing.actor !== user.email || existing.hash !== signature) throw Error("Request ID is already in use.");
+          return existing.record;
+        }
+        const data = read();
+        let record;
+        if (action === "pricing") { validateRules(values); data.rules=values;record="bag"; }
+        else record = change(data,action,values,randomUUID(),new Date().toISOString());
+        audit(data,user,action,record);
+        write(data);
+        db.prepare("INSERT INTO actions VALUES(?,?,?,?)").run(key,user.email,signature,record);
+        return record;
+      });
+      return send(res,{id:result});
+    }
+    if (path === "/api/profile" && method === "POST") {
+      const input = await body(req);
+      if (input.newPassword) {
+        const saved = db.prepare("SELECT password FROM users WHERE email=?").get(user.email).password;
+        if (typeof input.newPassword !== "string" || input.newPassword.length < 12 || input.newPassword.length > 128 ||
+          typeof input.oldPassword !== "string" || input.oldPassword.length > 128 || !await verifies(input.oldPassword,saved)) throw Error("Check the current password and use 12–128 characters for the new password.");
+        const next = await passwordHash(input.newPassword);
+        transaction(() => {
+          if (!db.prepare("UPDATE users SET password=? WHERE email=? AND password=?").run(next,user.email,saved).changes) throw Error("The password changed. Sign in again.");
+          db.prepare("DELETE FROM sessions WHERE email=?").run(user.email);
+        });
+      } else db.prepare("UPDATE users SET name=? WHERE email=?").run(String(input.name).slice(0,120),user.email);
+      return send(res,{ok:true});
+    }
+    if (["/api/staff","/api/integrations"].includes(path) && method === "POST") {
+      if (user.role !== "admin") return send(res,{error:"Administrator access required."},403);
+      const input = await body(req);
+      if (path === "/api/staff") {
+        const email = String(input.email).trim().toLowerCase();
+        if (!/^\S+@\S+\.\S+$/.test(email) || !staffRoles.includes(input.role) || email === user.email ||
+          (input.password && (typeof input.password !== "string" || input.password.length < 12 || input.password.length > 128))) throw Error("Check staff details and password.");
+        const row = db.prepare("SELECT role FROM users WHERE email=?").get(email);
+        if (row?.role === "admin") throw Error("Existing administrators are protected.");
+        const encrypted = input.password ? await passwordHash(input.password) : null;
+        if (!row && !encrypted) throw Error("Set an initial password for the new account.");
+        transaction(() => {
+          if (row) db.prepare("UPDATE users SET role=?,name=?,password=COALESCE(?,password) WHERE email=? AND role!='admin'").run(input.role,String(input.name).slice(0,120),encrypted,email);
+          else db.prepare("INSERT INTO users VALUES(?,?,?,?)").run(email,String(input.name).slice(0,120),input.role,encrypted);
+          db.prepare("DELETE FROM sessions WHERE email=?").run(email);
+          const data=read();audit(data,user,"staff-access",email);write(data);
+        });
+      } else {
+        const key = Buffer.from(process.env.INTEGRATION_ENCRYPTION_KEY || "","base64");
+        if (key.length !== 32) throw Error("Configure the server encryption key before saving credentials.");
+        if (!["payment","courier"].includes(input.kind) || typeof input.secret !== "string" || !input.secret || input.secret.length > 8000 || !String(input.provider).trim()) throw Error("Enter provider and credentials.");
+        const iv = randomBytes(12), cipher = createCipheriv("aes-256-gcm",key,iv);
+        cipher.setAAD(Buffer.from(input.kind));
+        const value = Buffer.concat([cipher.update(input.secret,"utf8"),cipher.final()]);
+        const encrypted = [iv,cipher.getAuthTag(),value].map(part=>part.toString("base64")).join(".");
+        transaction(()=>{
+          db.prepare("INSERT OR REPLACE INTO integrations VALUES(?,?,?,?)").run(input.kind,String(input.provider).slice(0,80),encrypted,new Date().toISOString());
+          const data=read();audit(data,user,"integration-credentials",input.kind);write(data);
+        });
+      }
+      return send(res,{ok:true});
+    }
+    send(res,{error:"Not found."},404);
+  } catch (error) {
+    const message = error instanceof Error && !error.code && !(error instanceof SyntaxError) ? error.message : "Unable to process this request.";
+    send(res,{error:message},422);
+  }
+});
+server.listen(Number(process.env.PORT || 3000),"0.0.0.0");
