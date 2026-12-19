@@ -32,38 +32,86 @@ function contact(product,c){
   ].filter(([,url])=>url);
   popup("Contact us",`<p>${esc(product.name)}</p>${options.length?`<div class="contact-grid">${options.map(([label,url])=>`<a class="button secondary" href="${esc(url)}"${url.startsWith("https:")?' target="_blank" rel="noopener noreferrer"':""}>${label}</a>`).join("")}</div>`:'<p>Contact options have not been configured yet.</p>'}`);
 }
+const productPhotos={
+  "shopping-bag":"/product-1.webp","magnetic-box":"/product-2.webp","mailer-box":"/product-3.webp",
+  "folding-carton":"/product-4.webp","food-box":"/product-5.webp","labels":"/product-6.webp","tissue-paper":"/product-7.webp"
+};
+const studioLink=id=>"/studio?product="+encodeURIComponent(id);
+
+function mountSlider(slides){
+  const frame=document.querySelector(".banner-slider");
+  const list=frame.querySelector(".banner-content");
+  const dots=[...frame.querySelectorAll("[data-slide]")];
+  const pause=frame.querySelector("[data-pause]");
+  let index=0,timer,paused=matchMedia("(prefers-reduced-motion: reduce)").matches,touchStart;
+  const autoplay=()=>{
+    clearInterval(timer);
+    pause.textContent=paused?"Play":"Pause";
+    if(!paused&&!frame.matches(":hover,:focus-within")&&!document.hidden)timer=setInterval(()=>show(index+1),7000);
+  };
+  function show(next){
+    index=(next+slides.length)%slides.length;
+    const slide=slides[index];
+    list.innerHTML=`<div class="banner-copy"><h1>${esc(slide.title)}</h1><p>${esc(slide.message)}</p><a class="button" href="${esc(slide.href)}">${esc(slide.action)} <span aria-hidden="true">↗</span></a></div><img src="${esc(slide.image)}" alt="" fetchpriority="${index===0?"high":"auto"}">`;
+    dots.forEach((dot,i)=>dot.setAttribute("aria-current",String(index===i)));
+    autoplay();
+  }
+  frame.querySelector("[data-prev]").onclick=()=>show(index-1);
+  frame.querySelector("[data-next]").onclick=()=>show(index+1);
+  pause.onclick=()=>{paused=!paused;autoplay();};
+  dots.forEach((dot,i)=>dot.onclick=()=>show(i));
+  for (const event of ["mouseenter","mouseleave","focusin","focusout"]) frame.addEventListener(event,()=>queueMicrotask(autoplay));
+  document.addEventListener("visibilitychange",autoplay);
+  frame.addEventListener("keydown",event=>{
+    if(!["ArrowLeft","ArrowRight"].includes(event.key))return;
+    event.preventDefault();show(index+(event.key==="ArrowRight"?1:-1));
+  });
+  frame.addEventListener("touchstart",event=>{touchStart=event.touches[0].clientX;},{passive:true});
+  frame.addEventListener("touchend",event=>{
+    const delta=event.changedTouches[0].clientX-touchStart;
+    if(Math.abs(delta)>55)show(index+(delta<0?1:-1));
+  },{passive:true});
+  show(0);
+}
+
 async function catalog(){
   const data=await api("/api/catalog");
-  main.innerHTML=header()+`${data.banners.map(b=>`<aside class="announcement">${esc(b.title)} · ${esc(b.message)} ${esc(b.code)}</aside>`).join("")}
-  ${location.pathname==="/"?`<section class="shell hero"><div class="hero-copy"><h1>Packaging worth opening.</h1><p>Explore custom boxes and paper bags, then get in touch or design your own.</p><a class="button" href="/shop">Explore products ↗</a></div><img src="/hero.webp" alt="Custom gift box, mailer and shopping bag"></section>`:""}
-  <section class="shell showcase"><div class="showcase-heading"><h2>Past work</h2><label>Product type<select id="portfolio-filter"><option value="">All products</option>${data.products.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</select></label></div>
-  <div id="portfolio" class="cards"></div></section>`;
-  const filter=document.querySelector("#portfolio-filter");
-  const output=document.querySelector("#portfolio");
-  function draw(){
-    const posts=data.portfolio.filter(post=>!filter.value||post.product===filter.value);
-    output.innerHTML=posts.length?posts.map(post=>{
-      const product=data.products.find(item=>item.id===post.product);
-      const image=`/api/portfolio-media/${post.images[0]}`;
-      return `<article class="card portfolio-card"><button class="portfolio-photo" type="button" data-gallery="${esc(post.id)}" aria-label="View ${esc(post.name)} photos"><img src="${esc(image)}" alt="${esc(post.name)}" loading="lazy" decoding="async"></button><div class="portfolio-text"><p class="product-type">${esc(product?.name)}</p><h3>${esc(post.name)}</h3><p>${esc(post.description)}</p><div class="actions"><button class="secondary" data-contact="${esc(post.id)}">Contact us</button><button data-custom="${esc(post.id)}">Customize your own</button></div></div></article>`;
-    }).join(""):'<p>No past-work photos have been published for this selection.</p>';
-    output.querySelectorAll("[data-gallery]").forEach(button=>button.onclick=()=>{
-      const post=posts.find(item=>item.id===button.dataset.gallery);
-      popup(post.name,`<div class="portfolio-gallery">${post.images.map((id,index)=>`<img src="/api/portfolio-media/${esc(id)}" alt="${esc(post.name)} photo ${index+1}">`).join("")}</div>`);
-    });
-    for(const button of output.querySelectorAll("[data-contact],[data-custom]"))button.onclick=()=>{
-      const post=posts.find(item=>item.id===(button.dataset.contact||button.dataset.custom));
-      const product=data.products.find(item=>item.id===post.product);
-      if (button.dataset.contact) contact(post,data.contact);
-      else if(product) location.href="/studio?product="+encodeURIComponent(product.id);
-    };
+  const home=location.pathname==="/";
+  const slides=[
+    {title:"Packaging worth opening.",message:"Explore custom paper bags, printed boxes and finishing touches made for your brand.",image:"/hero.webp",href:"#products",action:"Explore products"},
+    {title:"Design your shopping bag.",message:"Choose the size, paper and finishes. Preview your artwork and get an estimate in BDT.",image:"/product-1.webp",href:"/studio",action:"Open Design Studio"},
+    {title:"Make the unboxing yours.",message:"Find a packaging style for your product and tell us what you need.",image:"/product-2.webp",href:"#products",action:"Discover packaging"},
+    ...data.banners.map(b=>({title:b.title,message:[b.message,b.code].filter(Boolean).join(" · "),image:"/hero.webp",href:"#products",action:"Browse products"}))
+  ];
+  main.innerHTML=header()+`
+  ${home?`<section class="banner-slider" aria-label="Packaging highlights" aria-roledescription="carousel" tabindex="0"><div class="banner-content"></div><div class="banner-controls"><button type="button" data-prev aria-label="Previous banner">←</button><div class="banner-dots">${slides.map((slide,i)=>`<button type="button" data-slide="${i}" aria-label="${esc(slide.title)}"></button>`).join("")}</div><button type="button" data-next aria-label="Next banner">→</button><button type="button" data-pause>Pause</button></div></section>`:""}
+  <section class="catalog-section" id="products">
+    <div class="catalog-heading"><div><${home?"h2":"h1"}>Find your packaging</${home?"h2":"h1"}><p>Choose a product to start your design or talk to us about your order.</p></div><a href="/studio" class="button secondary">Design Studio ↗</a></div>
+    <div class="product-grid">${data.products.map(product=>{
+      const gallery=data.portfolio.filter(post=>post.product===product.id).flatMap(post=>post.images);
+      const photo=gallery.length?`/api/portfolio-media/${gallery[0]}`:productPhotos[product.id]||"/hero.webp";
+      return `<article class="product-tile" data-reveal>${gallery.length?`<button class="tile-gallery" data-gallery="${esc(product.id)}" aria-label="View ${esc(product.name)} photos"><img src="${esc(photo)}" alt="" loading="lazy" decoding="async"></button>`:`<img src="${esc(photo)}" alt="" loading="lazy" decoding="async">`}
+      <div class="product-copy"><h3>${esc(product.name)}</h3><p>${esc(product.description)}</p><div class="actions"><a class="button" href="${studioLink(product.id)}">Customize</a><button class="secondary" data-contact="${esc(product.id)}">Contact us</button></div></div></article>`;
+    }).join("")}</div>
+  </section>
+  <footer class="catalog-footer"><a class="brand" href="/">Print X Packaging</a><a href="#products">Products</a><a href="/studio">Design Studio</a><button class="secondary" data-general>Contact us</button></footer>`;
+  if(home)mountSlider(slides);
+  for(const button of main.querySelectorAll("[data-contact],[data-gallery]"))button.onclick=()=>{
+    const product=data.products.find(item=>item.id===(button.dataset.contact||button.dataset.gallery));
+    if(button.dataset.contact){contact(product,data.contact);return;}
+    const gallery=data.portfolio.filter(post=>post.product===product.id).flatMap(post=>post.images);
+    popup(product.name,`<div class="portfolio-gallery">${gallery.map((id,index)=>`<img src="/api/portfolio-media/${esc(id)}" alt="${esc(product.name)} photo ${index+1}" loading="lazy">`).join("")}</div>`);
+  };
+  main.querySelector("[data-general]").onclick=()=>contact({name:"Print X Packaging"},data.contact);
+  if(!matchMedia("(prefers-reduced-motion: reduce)").matches && "IntersectionObserver" in window){
+    const observer=new IntersectionObserver(entries=>{
+      for(const entry of entries)if(entry.isIntersecting){entry.target.classList.add("revealed");observer.unobserve(entry.target);}
+    },{threshold:.1});
+    for(const tile of main.querySelectorAll("[data-reveal]")){
+      if(tile.getBoundingClientRect().top<innerHeight)continue;
+      tile.classList.add("reveal-pending");observer.observe(tile);
+    }
   }
-  filter.onchange=draw;draw();
-  const choices=document.createElement("section");
-  choices.className="product-picker";
-  choices.innerHTML=`<h2>Choose your packaging</h2><div class="actions">${data.products.map(product=>`<a class="button secondary" href="/studio?product=${encodeURIComponent(product.id)}">${esc(product.name)} <span aria-hidden="true">↗</span></a>`).join("")}</div>`;
-  document.querySelector(".showcase").before(choices);
-  choices.classList.add("shell");
 }
 function customBrief(product,channels){
   const online=product.pricing?.enabled;
@@ -124,8 +172,8 @@ async function studio(){
   }
   const select=(name,label,items)=>`<label>${label}<select name="${name}">${items.map((item,i)=>`<option value="${i}">${esc(item)}</option>`).join("")}</select></label>`;
   main.innerHTML=header()+`<section class="shell"><h1>${esc(product.name)} Studio</h1>${picker}<div class="studio">
-  <div class="panel"><div class="preview" aria-label="Shopping bag preview"><div class="bag"><div class="face front"><span class="handle"></span><img class="art" alt="" hidden></div><div class="face back"><span class="handle"></span><img class="art" alt="" hidden></div><div class="face side"></div><div class="face side left"></div></div></div>
-  <div class="actions"><button type="button" class="secondary" data-view="-23">Isometric</button><button type="button" class="secondary" data-view="0">Front</button><button type="button" class="secondary" data-view="180">Back</button></div>
+  <div class="panel"><div class="preview" aria-label="Shopping bag preview"><div class="bag-shadow"></div><div class="bag"><div class="bag-base"></div><div class="face front"><span class="handle"></span><img class="art" alt="" hidden></div><div class="face back"><span class="handle"></span><img class="art" alt="" hidden></div><div class="face side"></div><div class="face side left"></div></div></div>
+  <p class="hint preview-hint">Drag the bag to rotate it, or choose a view.</p><div class="actions"><button type="button" class="secondary" data-view="-23">Isometric</button><button type="button" class="secondary" data-view="0">Front</button><button type="button" class="secondary" data-view="180">Back</button></div>
   <div class="quote" id="quote" role="status">Calculating estimate…</div><div class="actions"><button id="place-order" disabled>Place order</button><button class="secondary" id="studio-contact" disabled>Contact about this design</button></div></div>
   <section class="panel"><h2>Size, materials and artwork</h2><form id="studio">
   <div class="fields">
@@ -191,6 +239,23 @@ async function studio(){
       if(imageUrl)URL.revokeObjectURL(imageUrl);
       imageUrl=next;document.querySelectorAll(".art").forEach(img=>img.src=next);message(status,file.name);update();
     }catch{URL.revokeObjectURL(next);message(status,"Use a readable image up to 4096 × 4096 pixels.",true);}
+  });
+  const preview=bag.closest(".preview"), rotation=form.elements.rotation;
+  let drag;
+  preview.addEventListener("pointerdown",event=>{
+    if(event.button!==0)return;
+    drag={x:event.clientX,start:Number(rotation.value)};
+    preview.setPointerCapture(event.pointerId);
+    preview.classList.add("dragging");
+  });
+  preview.addEventListener("pointermove",event=>{
+    if(!drag)return;
+    const angle=((drag.start+(event.clientX-drag.x)*.75+180)%360+360)%360-180;
+    rotation.value=String(Math.round(angle));
+    bag.style.setProperty("--ry",rotation.value+"deg");
+  });
+  for(const name of ["lostpointercapture","pointercancel"])preview.addEventListener(name,()=>{
+    drag=undefined;preview.classList.remove("dragging");
   });
   document.querySelectorAll("[data-view]").forEach(button=>button.onclick=()=>{form.elements.rotation.value=button.dataset.view;update();});
   update();
@@ -343,7 +408,7 @@ async function admin(){
     if(tab==="catalog"&&data.rules){
       append("Product types","products");
       const portfolio=document.createElement("section");portfolio.className="panel";
-      portfolio.innerHTML=`<h2>Past-work posts</h2><form><div class="fields">${field(["id","Edit existing post","@portfolio"],data)}${field(["product","Product type","@products"],data)}<label>Post title<input name="name" maxlength="120" required></label><label>Caption<textarea name="description" maxlength="1500"></textarea></label><label>Past-work photos<input name="photos" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>${field(["published","Published","checkbox"],data)}</div><p class="hint">Upload up to four photos. When editing, new uploads replace the gallery. Leave the field empty to retain the photos.</p><button>Save post</button><p class="status" role="status"></p></form>`;
+      portfolio.innerHTML=`<h2>Product photos</h2><form><div class="fields">${field(["id","Edit photo collection","@portfolio"],data)}${field(["product","Product type","@products"],data)}<label>Collection title<input name="name" maxlength="120" required></label><label>Caption<textarea name="description" maxlength="1500"></textarea></label><label>Product photos<input name="photos" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>${field(["published","Published","checkbox"],data)}</div><p class="hint">Upload up to four photos. When editing, new uploads replace the gallery. Leave the field empty to retain the photos.</p><button>Save photos</button><p class="status" role="status"></p></form>`;
       const form=portfolio.querySelector("form");
       form.elements.id.onchange=()=>{
         const post=data.portfolio.find(item=>item.id===form.elements.id.value);
@@ -375,7 +440,7 @@ async function admin(){
           data=await api("/api/admin");render(active);
           const updated=section.querySelector('.portfolio-admin form');
           updated.elements.id.value=id;updated.elements.id.onchange();
-          message(updated.querySelector(".status"),"Post saved.");
+          message(updated.querySelector(".status"),"Photos saved.");
         }catch(error){message(status,error.message,true);button.disabled=false;}
       };
       portfolio.classList.add("portfolio-admin");section.append(portfolio);
