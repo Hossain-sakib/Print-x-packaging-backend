@@ -1,1 +1,13 @@
-{"name":"print-x-packaging","private":true,"type":"module","engines":{"node":">=22.13"},"scripts":{"start":"node src/server.mjs","test":"node --test"}}
+{
+  "name": "print-x-packaging",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node start.cjs",
+    "test": "node --test",
+    "build": "node --check start.cjs && node --check src/server.mjs && node -e \"require('node:sqlite')\""
+  }
+}

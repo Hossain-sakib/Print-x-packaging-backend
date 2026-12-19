@@ -17,3 +17,7 @@ The studio previews uploaded artwork in the browser. Staff record manual payment
 Use Catalog & customization to create product types and upload past-work posts. Draft photos remain private until publication. Each post can have up to four photos. Browsers optimize photos before upload. Product types beyond Shopping Bag can use editable quantity pricing with a minimum, per-unit rate and setup fee. Keep online pricing disabled for products that need a different calculator until their production formula is available.
 
 Studio orders are saved as pending and unpaid using a server-calculated price. Staff confirm artwork and delivery separately. Image uploads in the Shopping Bag Studio remain local to the customer's browser. Uploaded portfolio photos are stored in the same persistent SQLite database as staff data.
+
+## Hostinger Node.js deployment
+
+Connect the GitHub repository on branch `main`, with the repository root as the app root. Choose Node.js 22.13 or later, npm, build command `npm run build`, and entry file `start.cjs`. Leave the output directory empty when the interface permits it. Hostinger's assigned `PORT` is used automatically. Configure `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `DATA_DIR`, `SECURE_COOKIES=true`, and `APP_ORIGINS=https://printxpackaging.com` in hPanel. Keep the persistent data directory outside the release. On the first successful start, check `/api/health`, `/studio` and `/admin`.
