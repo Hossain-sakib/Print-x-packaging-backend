@@ -28,7 +28,11 @@ const fresh = {
   products:[
     {id:"shopping-bag",name:"Shopping Bag",description:"Custom paper carry bags with your choice of material, finish and handles.",studio:true},
     {id:"magnetic-box",name:"Magnetic Box",description:"Rigid presentation boxes with a hinged magnetic closure.",studio:false},
-    {id:"mailer-box",name:"Mailer Box",description:"Corrugated boxes for shipping, gifting and retail presentation.",studio:false}
+    {id:"mailer-box",name:"Mailer Box",description:"Corrugated boxes for shipping, gifting and retail presentation.",studio:false},
+    {id:"folding-carton",name:"Folding Carton",description:"Printed cartons for retail products and branded displays.",studio:false},
+    {id:"food-box",name:"Food Box",description:"Custom cartons for takeaway and food presentation.",studio:false},
+    {id:"labels",name:"Labels & Stickers",description:"Printed labels for products, seals and branded packaging.",studio:false},
+    {id:"tissue-paper",name:"Printed Tissue Paper",description:"Custom wrapping tissue for retail and gift packaging.",studio:false}
   ]
 };
 db.prepare("INSERT OR IGNORE INTO state VALUES(1,?)").run(JSON.stringify(fresh));
@@ -52,6 +56,15 @@ function transaction(callback) {
   try { const result = callback(); db.exec("COMMIT"); return result; }
   catch (error) { db.exec("ROLLBACK"); throw error; }
 }
+transaction(()=>{
+  const data=read();
+  if(data.catalogV2)return;
+  const defaults=fresh.products.slice(3);
+  const missing=defaults.filter(product=>!data.products.some(existing=>existing.id===product.id || existing.name.toLowerCase()===product.name.toLowerCase()));
+  data.products.push(...missing.slice(0,Math.max(0,7-data.products.length)));
+  data.catalogV2=true;
+  write(data);
+});
 function validateRules(value, template = rules) {
   if (Array.isArray(template)) {
     if (!Array.isArray(value) || value.length > 60 || (template.length && !value.length)) throw Error("Check pricing options.");

@@ -21,3 +21,5 @@ Studio orders are saved as pending and unpaid using a server-calculated price. S
 ## Hostinger Node.js deployment
 
 Connect the GitHub repository on branch `main`, with the repository root as the app root. Choose Node.js 22.13 or later, npm, build command `npm run build`, and entry file `start.cjs`. Leave the output directory empty when the interface permits it. Hostinger's assigned `PORT` is used automatically. Configure `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `DATA_DIR`, `SECURE_COOKIES=true`, and `APP_ORIGINS=https://printxpackaging.com` in hPanel. Keep the persistent data directory outside the release. On the first successful start, check `/api/health`, `/studio` and `/admin`.
+
+The public catalog lists product types directly. Published photo collections appear in the corresponding product tile and replace the included illustrative photos. The four additional starter product types are editable in Catalog & customization. Scheduled promotion banners appear in the homepage slider.
