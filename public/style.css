@@ -7,3 +7,15 @@
 .pricing-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr));gap:12px;align-items:end;margin-top:14px}
 .pricing-row{padding-bottom:12px;border-bottom:1px solid var(--line,#e6e4e0);margin-bottom:12px}
 .pricing-row button,.pricing-row+button{margin-top:10px}
+.showcase { padding-bottom: clamp(42px,8vw,110px); }
+.showcase-heading { display:flex; flex-wrap:wrap; justify-content:space-between; gap:16px; align-items:end; margin-block:24px; }
+.showcase-heading h2 { margin:0; font-size:clamp(2rem,5vw,3.6rem); letter-spacing:-.055em; }
+.portfolio-card { padding:0; overflow:hidden; border-radius:22px; }
+button.portfolio-photo { display:block; width:100%; padding:0; border:0; border-radius:0; background:#f4efeb; overflow:hidden; }
+.portfolio-photo img { display:block; width:100%; aspect-ratio:4 / 3; object-fit:cover; transition:transform .3s ease; }
+.portfolio-photo:hover img { transform:scale(1.035); }
+.portfolio-text { padding:20px; }
+.portfolio-text h3 { margin:.25rem 0; font-size:1.45rem; }
+.product-type { margin:0; font-weight:600; color:#6a4b4c; }
+.portfolio-gallery { display:grid; gap:14px; }
+.portfolio-gallery img { width:100%; height:auto; border-radius:10px; }

@@ -12,6 +12,7 @@ const store = process.env.DATA_DIR || "data";
 mkdirSync(store, { recursive: true, mode: 0o700 });
 const db = new DatabaseSync(store + "/staff.sqlite");
 db.exec(`PRAGMA journal_mode=WAL;
+  CREATE TABLE IF NOT EXISTS portfolio_media(id TEXT PRIMARY KEY, mime TEXT NOT NULL, body BLOB NOT NULL);
   CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, password TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, email TEXT NOT NULL, until INTEGER);
@@ -75,12 +76,33 @@ function userFor(req) {
   if (!token) return;
   return db.prepare("SELECT u.email,u.name,u.role FROM sessions s JOIN users u USING(email) WHERE s.token=? AND s.until>?").get(hash(token),Date.now());
 }
+function productEstimate(product, design, config) {
+  if (product.id==="shopping-bag" && product.studio) return calc(design,config);
+  const rule=product.pricing;
+  if(!rule?.enabled)throw Error("Online pricing is unavailable for this product.");
+  const {quantity}=design;
+  if(!Number.isSafeInteger(quantity) || quantity<rule.minimum || quantity>1000000) throw Error("Choose a quantity between "+rule.minimum+" and 1,000,000.");
+  const subtotal=rule.unitPrice*quantity+rule.setup;
+  if(subtotal>1000000000)throw Error("Contact us for high-value orders.");
+  return {total:subtotal/100};
+}
 const attempts = new Map();
+const orderAttempts = new Map();
+function allowOrderAttempt(ip,now=Date.now()) {
+  if(orderAttempts.size>=10000){
+    for(const [address,record] of orderAttempts)if(record.until<=now)orderAttempts.delete(address);
+    if(orderAttempts.size>=10000&&!orderAttempts.has(ip))return false;
+  }
+  const current=orderAttempts.get(ip);
+  if(!current||current.until<=now){orderAttempts.set(ip,{count:1,until:now+60000});return true;}
+  if(current.count>=12)return false;
+  current.count++;return true;
+}
 const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".webp":"image/webp", ".png":"image/png" };
 function send(res, value, status=200) { res.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}); res.end(JSON.stringify(value)); }
-async function body(req) {
+async function body(req, limit=100000) {
   let text = "";
-  for await (const chunk of req) { text += chunk; if (text.length > 100000) throw Error("Request is too large."); }
+  for await (const chunk of req) { text += chunk; if (text.length > limit) throw Error("Request is too large."); }
   return JSON.parse(text || "{}");
 }
 const server = createServer(async (req,res) => {
@@ -101,18 +123,73 @@ const server = createServer(async (req,res) => {
       return;
     }
     const method = req.method;
+    if (method !== "GET" && req.headers["sec-fetch-site"]==="cross-site") return send(res,{error:"Origin rejected."},403);
     if (method !== "GET" && req.headers.origin) {
       const origin = new URL(req.headers.origin);
       if (origin.host !== req.headers.host && !process.env.APP_ORIGINS?.split(",").includes(origin.origin)) return send(res,{error:"Origin rejected."},403);
     }
+    const mediaId = path.match(/^\/api\/portfolio-media\/([a-f0-9-]{36})$/)?.[1];
+    if (mediaId && method === "GET") {
+      const row=db.prepare("SELECT mime,body FROM portfolio_media WHERE id=?").get(mediaId);
+      if (!row || !(read().portfolio || []).some(post=>post.published && post.images.includes(mediaId))) return send(res,{error:"Photo unavailable."},404);
+      res.writeHead(200,{"Content-Type":row.mime,"Cache-Control":"public, max-age=300"});
+      res.end(row.body); return;
+    }
     if (path === "/api/health") return send(res,{status:"ok"});
     if (path === "/api/catalog" && method === "GET") {
       const data = read();
-      return send(res,{ products:data.products, contact:data.contact, banners:published(data,Date.now()),
+      return send(res,{ products:data.products, portfolio:(data.portfolio||[]).filter(post=>post.published), contact:data.contact, banners:published(data,Date.now()),
         options:{papers:data.rules.papers.map(({name,lamination})=>({name,lamination})),
           handles:data.rules.handles.map(({name})=>name),extras:data.rules.extras.map(({name,active})=>({name,active}))} });
     }
     if (path === "/api/estimate" && method === "POST") return send(res,calc(await body(req),read().rules));
+    if (path === "/api/product-estimate" && method === "POST") {
+      const input=await body(req), data=read();
+      const product=data.products.find(item=>item.id===input.product);
+      if(!product)throw Error("Choose a product.");
+      return send(res,productEstimate(product,input,data.rules));
+    }
+    if (path === "/api/design-orders" && method === "POST") {
+      if(!allowOrderAttempt(req.socket.remoteAddress))return send(res,{error:"Too many attempts. Try again in a minute."},429);
+      const input=await body(req), key=req.headers["idempotency-key"];
+      const name=typeof input.name==="string"?input.name.trim():"";
+      const email=typeof input.email==="string"?input.email.trim():"";
+      const phone=typeof input.phone==="string"?input.phone.trim():"";
+      if (!/^[a-f0-9-]{36}$/i.test(key||"") || !name || name.length>120 || email.length>254 ||
+          !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || (phone && !/^\+?[\d ()-]{7,24}$/.test(phone))) throw Error("Check your contact details.");
+      const signature=hash(JSON.stringify(input));
+      const result=transaction(()=>{
+        const existing=db.prepare("SELECT * FROM actions WHERE id=?").get(key);
+        if (existing) {
+          if(existing.actor!=="storefront" || existing.hash!==signature) throw Error("Request ID is already in use.");
+          return existing.record;
+        }
+        const data=read(), product=data.products.find(item=>item.id===(input.product||"shopping-bag"));
+        if(!product)throw Error("This design is currently unavailable.");
+        if(input.design?.extras!==undefined && (!Array.isArray(input.design.extras) || input.design.extras.length>60 ||
+          !input.design.extras.every(Number.isSafeInteger))) throw Error("Check the additional options.");
+        const estimate=productEstimate(product,input.design||{},data.rules);
+        const subtotal=Math.round(estimate.total*100);
+        if(subtotal!==input.expectedSubtotal)throw Error("Pricing changed. Refresh your estimate before placing the order.");
+        const date=new Date().toISOString();
+        const id=change(data,"order",{customer:name,email,product:product.name,quantity:input.design.quantity,subtotal},randomUUID(),date);
+        const order=data.orders.at(-1);
+        order.phone=phone;
+        order.source="Design Studio";
+        if(product.id==="shopping-bag")order.design={
+          h:input.design.h,w:input.design.w,f:input.design.f,colors:input.design.colors,
+          paper:data.rules.papers[input.design.paper].name,handle:data.rules.handles[input.design.handle].name,
+          lamination:input.design.lamination,foil:input.design.foil===true,uv:input.design.uv===true,autolock:input.design.autolock===true,
+          extras:(input.design.extras||[]).map(index=>data.rules.extras[index].name),estimate
+        };
+        if(product.id!=="shopping-bag")order.requirements=typeof input.design.brief==="string"?input.design.brief.trim().slice(0,1000):"";
+        audit(data,{email:"storefront"},"design-order",id);
+        write(data);
+        db.prepare("INSERT INTO actions VALUES(?,?,?,?)").run(key,"storefront",signature,id);
+        return id;
+      });
+      return send(res,{id:result},201);
+    }
     if (path === "/api/login" && method === "POST") {
       const input = await body(req);
       const limitKey = req.socket.remoteAddress;
@@ -135,6 +212,41 @@ const server = createServer(async (req,res) => {
       res.setHeader("Set-Cookie","printx=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"+(secure ? "; Secure" : ""));
       return send(res,{ok:true});
     }
+    if (path === "/api/portfolio" && method === "POST") {
+      if (!allowed(user.role,"catalog")) return send(res,{error:"Access denied."},403);
+      const input=await body(req,5600000);
+      const {id,name,description,product,published,photos}=input;
+      if (typeof name!=="string" || !name.trim() || name.length>120 || typeof description!=="string" ||
+          description.length>1500 || !Array.isArray(photos) || photos.length>4) throw Error("Check the caption and select up to four photos.");
+      const images=photos.map(photo=>{
+        if (typeof photo!=="string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(photo)) throw Error("Choose a valid JPEG photo.");
+        const bytes=Buffer.from(photo,"base64");
+        if (bytes.length<4 || bytes.length>1000000 || bytes[0]!==255 || bytes[1]!==216 || bytes[2]!==255) throw Error("Each optimized JPEG must be under 1 MB.");
+        return bytes;
+      });
+      const key=transaction(()=>{
+        const data=read();
+        data.portfolio??=[];
+        const prior=data.portfolio.find(post=>post.id===id);
+        if(id && !prior)throw Error("Choose an existing post.");
+        if(!data.products.some(item=>item.id===product))throw Error("Choose a product type.");
+        if(!prior && !images.length)throw Error("Add at least one past-work photo.");
+        const ids=images.map(bytes=>{
+          const media=randomUUID();
+          db.prepare("INSERT INTO portfolio_media VALUES(?,?,?)").run(media,"image/jpeg",bytes);
+          return media;
+        });
+        const post={id:prior?.id||randomUUID(),name:name.trim(),description:description.trim(),product,published:published===true,images:ids.length?ids:prior.images};
+        if(prior){
+          if(ids.length)for(const media of prior.images)db.prepare("DELETE FROM portfolio_media WHERE id=?").run(media);
+          Object.assign(prior,post);
+        }else data.portfolio.push(post);
+        audit(data,user,"portfolio",post.id);
+        write(data);
+        return post.id;
+      });
+      return send(res,{id:key});
+    }
     if (path === "/api/admin" && method === "GET") {
       const d = read(), can = (area) => allowed(user.role,area);
       const allowOrders = can("orders") || can("finance");
@@ -146,6 +258,7 @@ const server = createServer(async (req,res) => {
         shipping:can("finance") ? d.shipping : d.shipping.filter(r=>r.enabled).map(({id,name})=>({id,name})),
         methods:can("finance") ? d.methods : d.methods.filter(r=>r.enabled).map(({id,name})=>({id,name})),
         cod:d.cod, contact:can("marketing") || can("wholesale") ? d.contact : undefined, products:can("catalog") ? d.products : [],
+        portfolio:can("catalog") ? (d.portfolio||[]) : [],
         rules:can("catalog") ? d.rules : undefined, audit:can("admin") ? d.audit : [],
         staff:can("admin") ? db.prepare("SELECT email,name,role FROM users").all() : [],
         integrations:can("admin") ? db.prepare("SELECT kind,provider,updated,0 AS verified FROM integrations").all() : []

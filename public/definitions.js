@@ -40,6 +40,7 @@ export const workflows = {
   ],
   catalog:[
     ["products","Add or edit product",[ref("id","Existing product","products"),["name","Name"],["description","Description"],check("studio","Shopping Bag studio available")]],
+    ["productPricing","Set quantity pricing for another product",[ref("id","Product type","products"),number("minimum","Minimum quantity"),amount("unitPrice","Unit price (BDT)"),amount("setup","Setup fee (BDT)"),check("enabled","Online estimates enabled")]],
     ["contact","Direct contact and default enquiry",[["whatsapp","WhatsApp (+880…)"],["phone","Direct call (+880…)"],["facebook","Facebook page","url"],["email","Email","email"],["message","Default enquiry message"]]]
   ],
   staff:[

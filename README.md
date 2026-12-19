@@ -13,3 +13,7 @@ Set `DATA_DIR` to a writable, persistent directory outside the deployed files. B
 Update product and contact details under Catalog & customization. Add confirmed contact channels before publishing. Pricing policies default to rotated sheets where they fit, the smallest fitting press, prorated rates, one print run per job, one handle charge per bag, a die charge per estimate and a zero autolock surcharge. Edit any of those policies in staff settings.
 
 The studio previews uploaded artwork in the browser. Staff record manual payments and refunds. Gateway and courier configuration stores encrypted credentials and remains unverified until a live integration is implemented.
+
+Use Catalog & customization to create product types and upload past-work posts. Draft photos remain private until publication. Each post can have up to four photos. Browsers optimize photos before upload. Product types beyond Shopping Bag can use editable quantity pricing with a minimum, per-unit rate and setup fee. Keep online pricing disabled for products that need a different calculator until their production formula is available.
+
+Studio orders are saved as pending and unpaid using a server-calculated price. Staff confirm artwork and delivery separately. Image uploads in the Shopping Bag Studio remain local to the customer's browser. Uploaded portfolio photos are stored in the same persistent SQLite database as staff data.

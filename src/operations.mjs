@@ -8,7 +8,7 @@ const pick = (data, collection, id) => {
 const active = (item, now) => item.enabled && (!item.start || Date.parse(item.start + "T00:00:00+06:00") <= now) &&
   (!item.end || Date.parse(item.end + "T23:59:59.999+06:00") >= now);
 export const permissions = {
-  contact:"marketing", pricing:"catalog", products:"catalog", order:"orders", fulfillment:"orders", payment:"finance",
+  contact:"marketing", pricing:"catalog", products:"catalog", productPricing:"catalog", order:"orders", fulfillment:"orders", payment:"finance",
   stock:"inventory", adjustment:"inventory", supplier:"inventory", purchase:"inventory", receipt:"inventory",
   buyer:"wholesale", review:"wholesale", priceList:"wholesale", quote:"wholesale", quoteStatus:"wholesale", convert:"wholesale",
   banner:"marketing", discount:"marketing", shipping:"finance", method:"finance", cod:"finance"
@@ -79,7 +79,15 @@ export function change(data, action, x, id, date) {
     data.movements.push({ id, date, sku: stock.sku, location: stock.location, onHand, reserved, reason });
   }
   switch (action) {
-    case "products": return save("products", { name:str("name"), description:str("description"), studio:x.studio === true });
+    case "products": return save("products", { name:str("name"), description:str("description"), studio:x.id === "shopping-bag" && x.studio === true });
+    case "productPricing": {
+      const product=pick(data,"products",x.id);
+      need(product.id!=="shopping-bag","Use the Shopping Bag pricing editor.");
+      const minimum=n("minimum",1), unitPrice=n("unitPrice"), setup=n("setup");
+      need(!x.enabled || unitPrice>0 || setup>0,"Enter a price before enabling estimates.");
+      product.pricing={enabled:x.enabled===true,minimum,unitPrice,setup};
+      return product.id;
+    }
     case "contact": data.contact = { whatsapp:str("whatsapp",true), phone:str("phone",true), facebook:str("facebook",true), email:str("email",true), message:str("message",true) }; return "contact";
     case "order": return makeOrder({ customer:str("customer"), email:str("email"), product:str("product"), quantity:n("quantity",1), subtotal:n("subtotal") });
     case "fulfillment": {
