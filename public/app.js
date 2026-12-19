@@ -55,16 +55,15 @@ async function catalog(){
       const post=posts.find(item=>item.id===(button.dataset.contact||button.dataset.custom));
       const product=data.products.find(item=>item.id===post.product);
       if (button.dataset.contact) contact(post,data.contact);
-      else if(product?.studio && product.id==="shopping-bag") location.href="/studio";
-      else customBrief(product||{name:post.name},data.contact);
+      else if(product) location.href="/studio?product="+encodeURIComponent(product.id);
     };
   }
   filter.onchange=draw;draw();
-  const starter=data.products.find(item=>item.id==="shopping-bag"&&item.studio);
-  if(starter){
-    const link=document.createElement("a");link.className="button";link.href="/studio";link.textContent="Design a shopping bag";
-    document.querySelector(".showcase-heading").before(link);
-  }
+  const choices=document.createElement("section");
+  choices.className="product-picker";
+  choices.innerHTML=`<h2>Choose your packaging</h2><div class="actions">${data.products.map(product=>`<a class="button secondary" href="/studio?product=${encodeURIComponent(product.id)}">${esc(product.name)} <span aria-hidden="true">↗</span></a>`).join("")}</div>`;
+  document.querySelector(".showcase").before(choices);
+  choices.classList.add("shell");
 }
 function customBrief(product,channels){
   const online=product.pricing?.enabled;
@@ -104,9 +103,27 @@ function showOrder(product,design,expectedSubtotal,channels,details){
 }
 async function studio(){
   const {options,products,contact:channels}=await api("/api/catalog");
-  if(!products.some(item=>item.id==="shopping-bag"&&item.studio))throw Error("The Shopping Bag Studio is currently unavailable.");
+  const requested=new URLSearchParams(location.search).get("product");
+  const product=products.find(item=>item.id===requested)||products.find(item=>item.id==="shopping-bag"&&item.studio)||products[0];
+  const picker=`<label class="studio-product-picker">Product type<select id="studio-product">${products.map(item=>`<option value="${esc(item.id)}"${item.id===product?.id?" selected":""}>${esc(item.name)}</option>`).join("")}</select></label>`;
+  function bindPicker(){
+    document.querySelector("#studio-product").onchange=event=>{
+      location.href="/studio?product="+encodeURIComponent(event.currentTarget.value);
+    };
+  }
+  if(!product){
+    main.innerHTML=header()+'<section class="shell"><h1>Design Studio</h1><p>No product types are available yet.</p></section>';
+    return;
+  }
+  if(product.id!=="shopping-bag"||!product.studio){
+    main.innerHTML=header()+`<section class="shell"><h1>Design Studio</h1>${picker}<article class="panel studio-product-summary"><h2>${esc(product.name)}</h2><p>${esc(product.description)}</p><div class="actions"><button id="product-customize">Customize your own</button><button class="secondary" id="product-contact">Contact us</button></div></article></section>`;
+    bindPicker();
+    document.querySelector("#product-customize").onclick=()=>customBrief(product,channels);
+    document.querySelector("#product-contact").onclick=()=>contact(product,channels);
+    return;
+  }
   const select=(name,label,items)=>`<label>${label}<select name="${name}">${items.map((item,i)=>`<option value="${i}">${esc(item)}</option>`).join("")}</select></label>`;
-  main.innerHTML=header()+`<section class="shell"><h1>Shopping Bag Studio</h1><div class="studio">
+  main.innerHTML=header()+`<section class="shell"><h1>${esc(product.name)} Studio</h1>${picker}<div class="studio">
   <div class="panel"><div class="preview" aria-label="Shopping bag preview"><div class="bag"><div class="face front"><span class="handle"></span><img class="art" alt="" hidden></div><div class="face back"><span class="handle"></span><img class="art" alt="" hidden></div><div class="face side"></div><div class="face side left"></div></div></div>
   <div class="actions"><button type="button" class="secondary" data-view="-23">Isometric</button><button type="button" class="secondary" data-view="0">Front</button><button type="button" class="secondary" data-view="180">Back</button></div>
   <div class="quote" id="quote" role="status">Calculating estimate…</div><div class="actions"><button id="place-order" disabled>Place order</button><button class="secondary" id="studio-contact" disabled>Contact about this design</button></div></div>
@@ -122,12 +139,13 @@ async function studio(){
   <label>Upload artwork<input type="file" name="artwork" accept="image/jpeg,image/png,image/webp"></label>
   ${[["foil","Foil print"],["uv","Spot UV"],["autolock","Autolock"],...options.extras.flatMap((row,i)=>row.active?[[`extra:${i}`,row.name]]:[])].map(([name,label])=>`<label><input type="checkbox" name="${esc(name)}">${esc(label)}</label>`).join("")}
   </div><p class="hint">Artwork stays in this browser preview.</p><p class="status" id="art-status" role="status"></p></form></section></div></section>`;
+  bindPicker();
   const form=document.querySelector("#studio"), bag=document.querySelector(".bag"), quote=document.querySelector("#quote");
   let timer, sequence=0, imageUrl, details, orderDesign, orderTotal;
   const enquiry=document.querySelector("#studio-contact");
   enquiry.onclick=()=>contact({name:"Shopping Bag",details},channels);
   const orderButton=document.querySelector("#place-order");
-  orderButton.onclick=()=>showOrder(products.find(item=>item.id==="shopping-bag"),orderDesign,orderTotal,channels,details);
+  orderButton.onclick=()=>showOrder(product,orderDesign,orderTotal,channels,details);
 
   function update(){
     const f=new FormData(form), value=Object.fromEntries(f);
